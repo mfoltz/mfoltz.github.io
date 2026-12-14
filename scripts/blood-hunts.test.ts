@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { buildBloodHuntsMapSnapshot, nameKeyToLocalizationGuid } from "./blood-hunts";
+import { buildBloodHuntsMapSnapshot, nameKeyToLocalizationGuid, type BloodHuntsMapSnapshot } from "./blood-hunts";
+import type { DbEntityDetail, DbIndexEntry } from "../src/types/db";
 
 type TestCase = {
   name: string;
@@ -127,6 +128,43 @@ test("buildBloodHuntsMapSnapshot does not promote Unity asset or UI fields", asy
     assert.equal(serialized.includes("Portrait"), false);
     assert.equal(serialized.includes("Icon"), false);
   });
+});
+
+test("generated V Blood details and browse rows agree with boss levels, including client-only records", async () => {
+  const json = async <T>(file: string): Promise<T> => JSON.parse(await readFile(file, "utf8"));
+  const hunts = await json<BloodHuntsMapSnapshot>("data/enrichment/blood-hunts-map.json");
+  const index = await json<DbIndexEntry[]>("public/data/db/npcs/index.json");
+  const rows = new Map(await Promise.all(index.map(async entry => {
+    const detail = await json<DbEntityDetail>(`public/data/db/npcs/by-slug/${entry.slug}.json`);
+    return [detail.prefab, { entry, detail }] as const;
+  })));
+
+  // The hunt snapshot predates the Blackfang bosses and several level changes.
+  const bosses = new Set(Object.values(hunts.entriesByGuid).map(hunt => hunt.prefab));
+  bosses.add("CHAR_Blackfang_CarverBoss_VBlood");
+  bosses.add("CHAR_Blackfang_Valyr_VBlood");
+  bosses.add("CHAR_Blackfang_Morgana_VBlood");
+  for (const prefab of bosses) {
+    const row = rows.get(prefab);
+    assert.ok(row, prefab);
+    const source = await readFile(`content/prefabs/${prefab}.md`, "utf8");
+    const level = Number(source.match(/ProjectM\.UnitLevel\].*\s+- `Level: (\d+)`/)?.[1]);
+    assert.ok(level > 0, prefab);
+    for (const record of [row.entry, row.detail]) {
+      assert.equal(record.npcLevel, level, prefab);
+      assert.equal(record.isVBlood, true, prefab);
+      assert.equal(record.npcKind, "V Blood Boss", prefab);
+      assert.equal(record.npcBloodType, "V Blood", prefab);
+      assert.ok(record.categories?.includes("VBlood"), prefab);
+    }
+    assert.ok(row.detail.summary?.includes(`V Blood Boss • level ${level} • V Blood`), prefab);
+  }
+
+  // One has VBloodUnit and the other has VBloodConsumeSource. Neither is a boss.
+  for (const prefab of ["CHAR_Bandit_Foreman_VBlood_GateBoss_Minor", "CHAR_Gloomrot_RailgunSergeant_Minion"]) {
+    assert.equal(rows.get(prefab)?.entry.isVBlood, false, prefab);
+    assert.equal(rows.get(prefab)?.detail.isVBlood, false, prefab);
+  }
 });
 
 async function main() {

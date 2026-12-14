@@ -2163,7 +2163,40 @@ function parseStationRecipeRefs(components: Map<string, ParsedComponent>): Prefa
   return [...byKey.values()];
 }
 
-function buildNpcEntity(doc: PrefabDocument, components: Map<string, ParsedComponent>, buildContext: BuildContext): EntityBundle | null {
+function resolveNpcClassification(
+  doc: PrefabDocument,
+  components: Map<string, ParsedComponent>,
+  entry: NpcClassificationMapEntry | undefined,
+  allPrefabs: Record<string, number>
+): NpcClassificationMapEntry | undefined {
+  const classification = entry && (doc.guid === null || entry.guid === doc.guid) ? entry : undefined;
+  // Client-only NPC rows can report level 0 and isVBlood=false. A gate boss can
+  // have VBloodUnit alone, and a minion can have VBloodConsumeSource alone.
+  if (doc.guid === null || allPrefabs[doc.prefabName] !== doc.guid || !components.has("ProjectM.VBloodUnit")) {
+    return classification;
+  }
+  const source = parsePrefabReference(components.get("ProjectM.VBloodConsumeSource")?.fields.Source);
+  if (source?.prefab !== doc.prefabName || source.guid !== doc.guid) return classification;
+
+  const level = toNumber(components.get("ProjectM.UnitLevel")?.fields.Level);
+  const bloodTypeId = parsePrefabReference(components.get("ProjectM.BloodConsumeSource")?.fields.UnitBloodType)?.guid;
+  if (!level || level <= 0 || bloodTypeId === undefined || bloodTypeId !== allPrefabs.BloodType_VBlood) return classification;
+  if (classification?.isVBlood && classification.level === level && classification.bloodTypeId === bloodTypeId) return classification;
+
+  return {
+    ...classification,
+    prefab: doc.prefabName,
+    guid: doc.guid,
+    level,
+    isVBlood: true,
+    bloodType: "V Blood",
+    bloodTypeId,
+    sourceKind: "prefab-components",
+    sourceRef: doc.sourcePath
+  };
+}
+
+function buildNpcEntity(doc: PrefabDocument, components: Map<string, ParsedComponent>, buildContext: BuildContext, allPrefabs: Record<string, number>): EntityBundle | null {
   const docCategories = getDocCategories(doc);
   if (!isNpcDisplayCandidateDoc({ prefabName: doc.prefabName, categories: docCategories, body: doc.body })) {
     return null;
@@ -2180,8 +2213,7 @@ function buildNpcEntity(doc: PrefabDocument, components: Map<string, ParsedCompo
   const runSpeed = toNumber(getFirstField(moveSpeeds, ["Run"]));
   const aggroRadius = toNumber(getFirstField(aggro, ["ProximityRadius"]));
   const leashDistance = toNumber(getFirstField(aggro, ["MaxDistanceFromPreCombatPosition"]));
-  const classificationMapEntry = buildContext.npcClassificationByPrefab.get(doc.prefabName);
-  const classificationEntry = classificationMapEntry && (doc.guid === null || classificationMapEntry.guid === doc.guid) ? classificationMapEntry : undefined;
+  const classificationEntry = resolveNpcClassification(doc, components, buildContext.npcClassificationByPrefab.get(doc.prefabName), allPrefabs);
   const displayMapEntry = buildContext.npcDisplayByPrefab.get(doc.prefabName);
   const displayEntry = displayMapEntry && (doc.guid === null || displayMapEntry.guid === doc.guid) ? displayMapEntry : undefined;
   const portraitMapEntry = buildContext.npcPortraitByPrefab.get(doc.prefabName);
@@ -2194,7 +2226,7 @@ function buildNpcEntity(doc: PrefabDocument, components: Map<string, ParsedCompo
       : undefined;
   const fallbackTitle = formatPrefabDisplayName(doc.prefabName, ["CHAR"]);
   const { title, subtitle } = resolveTitle(buildContext, doc, fallbackTitle);
-  const isVBlood = classificationEntry?.isVBlood ?? doc.prefabName.includes("VBlood");
+  const isVBlood = classificationEntry?.isVBlood ?? false;
   const isServant = classificationEntry?.isServant ?? Boolean(convertToUnit);
   const npcKind = isVBlood ? "V Blood Boss" : classificationEntry?.bloodType ? "Blood Carrier" : isServant ? "Servant" : "NPC Unit";
   const npcBloodTypeSummary = classificationEntry?.bloodType
@@ -2993,7 +3025,7 @@ async function loadRealEntities(repoRoot: string): Promise<Record<Section, Entit
 
     const components = getComponents(doc);
 
-    const npc = buildNpcEntity(doc, components, buildContext);
+    const npc = buildNpcEntity(doc, components, buildContext, allPrefabs);
     if (npc) entities.npcs.push(npc);
 
     const ability = buildAbilityEntity(doc, components, buildContext, abilityDamageWalker);

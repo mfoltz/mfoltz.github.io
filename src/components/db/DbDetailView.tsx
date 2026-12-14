@@ -725,7 +725,7 @@ function buildSupplementalPlayerRows(section: DbSection, detail: DbEntityDetail)
       {
         key: "npc-encounter",
         label: "Encounter",
-        value: typeof detail.prefab === "string" && detail.prefab.includes("VBlood") ? "V Blood encounter preserved for boss review." : "NPC encounter preserved for world and combat reference."
+        value: detail.isVBlood === true ? "V Blood encounter preserved for boss review." : "NPC encounter preserved for world and combat reference."
       },
       dropContext ? { key: "npc-drops", label: "Drop Context", value: dropContext } : null,
       servantTitle ? { key: "npc-servant", label: "Servant Context", value: `Convertible into ${servantTitle}.` } : null
